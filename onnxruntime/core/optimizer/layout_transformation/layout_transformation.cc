@@ -153,22 +153,14 @@ Status TransformLayoutForEP(Graph& graph, bool& modified, const IExecutionProvid
         // Current code skips layout conversion for ROI because it needs special handling as ROI size is 2*rank.
         // Enable passing in ROI for layout conversion when an EP which supports ROI starts using layout transformer.
         // NNAPI which currently uses layout transformer does not support it.
-        std::vector<const std::vector<int64_t>*> input_perms{&input_perm, nullptr};
-        for (size_t i = 2; i < node->Inputs().size(); i++) {
-          auto constant = api_graph->GetConstant(node->Inputs()[i]);
-          if (constant != nullptr && constant->Data().size() > 0) {
-            // Starting from opset version 18, the 'scales' and 'sizes' can be any length up to the input rank.
-            // However, our current implementation only supports the transposition of 4D tensors.
-            if (constant->NumElements() == 4) {
-              input_perms.push_back(&input_perm);
-            }
-          } else {
-            // TODO: Fix inconsistency. We should Transpose the non-const inputs so that the result of our changes
-            // is consistent - all layout specific inputs are in NHWC format when we're done.
-            // This may need to check the opset to see if it's safe so that an empty non-constant input doesn't
-            // have an invalid Transpose added to it.
-            // Caveat: Typically `scales` and `sizes` are constants so this may not happen in a production model.
-            input_perms.push_back(nullptr);
+        const auto inputs = node->Inputs();
+        std::vector<const std::vector<int64_t>*> input_perms(inputs.size(), nullptr);
+        input_perms[0] = &input_perm;
+        for (size_t i = 2; i < inputs.size(); ++i) {
+          auto constant = api_graph->GetConstant(inputs[i]);
+          // Empty placeholders and partial axes (opset 18+) do not use the full data permutation.
+          if (constant && rank != 0 && constant->NumElements() == rank) {
+            input_perms[i] = &input_perm;
           }
         }
         if (!WrapTransposesAroundNode(*api_graph, *node, input_perms, {&output_perm})) {

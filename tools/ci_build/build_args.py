@@ -290,6 +290,19 @@ def add_cross_compile_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="[cross-compiling] Target RISC-V 64-bit.",
     )
+    toolchains = parser.add_mutually_exclusive_group()
+    for flag, filename, target in (
+        ("--riscv_use_spacemit_gcc", "riscv64.spacemit.toolchain.cmake", "Linux GCC"),
+        ("--riscv_use_clang", "riscv64.spacemit.clang.toolchain.cmake", "Linux Clang"),
+        ("--build_ohos", "riscv64.oh.spacemit.toolchain.cmake", "OHOS Clang"),
+    ):
+        toolchains.add_argument(
+            flag,
+            dest="riscv_toolchain_file",
+            action="store_const",
+            const=filename,
+            help=f"Use SpacemiT {target} with --rv64.",
+        )
     parser.add_argument(
         "--riscv_toolchain_root",
         type=str,
@@ -1025,6 +1038,9 @@ def parse_arguments() -> argparse.Namespace:
     args: argparse.Namespace = parser.parse_args()
 
     # --- Post-processing and Defaults ---
+
+    if args.riscv_toolchain_file and not args.rv64:
+        parser.error("SpacemiT toolchains require --rv64.")
 
     # Normalize paths
     if args.android_sdk_path:
