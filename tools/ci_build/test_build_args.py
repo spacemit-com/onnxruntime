@@ -108,6 +108,21 @@ class BuildArgsTest(unittest.TestCase):
                 args = self._parse(*arguments, platform_name=platform_name, machine=machine)
                 self.assertFalse(args.use_telemetry)
 
+    def test_rv64_toolchain_selection(self):
+        self.assertIsNone(self._parse("--rv64", platform_name="linux").riscv_toolchain_file)
+        for flag, filename in (
+            ("--riscv_use_spacemit_gcc", "riscv64.spacemit.toolchain.cmake"),
+            ("--riscv_use_clang", "riscv64.spacemit.clang.toolchain.cmake"),
+            ("--build_ohos", "riscv64.oh.spacemit.toolchain.cmake"),
+        ):
+            with self.subTest(flag=flag):
+                args = self._parse("--rv64", flag, platform_name="linux")
+                self.assertEqual(args.riscv_toolchain_file, filename)
+                with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                    self._parse(flag, platform_name="linux")
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            self._parse("--rv64", "--riscv_use_clang", "--build_ohos", platform_name="linux")
+
     def test_wasm_disable_exceptions_requires_minimal_build(self):
         with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
             self._parse("--build_wasm", "--disable_exceptions", platform_name="linux")

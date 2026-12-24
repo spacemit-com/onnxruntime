@@ -12,6 +12,7 @@
 #include "core/framework/op_node_proto_helper.h"
 #include "core/graph/graph.h"
 #include "core/graph/node_attr_utils.h"
+#include "core/optimizer/initializer.h"
 #include "core/optimizer/layout_transformation/layout_transformation.h"
 #include "core/optimizer/transpose_optimization/onnx_transpose_optimization.h"
 #include "core/optimizer/transpose_optimization/optimizer_api.h"
@@ -5466,6 +5467,59 @@ TEST(TransposeOptimizerTests, QnnTransposeReshapeQDQ) {
     EXPECT_TRUE(node.GetExecutionProviderType() == expected_ep) << node.OpType() << " node named '" << node.Name()
                                                                 << "' was not assigned to the internal testing EP.";
   }
+}
+
+TEST(TransposeOptimizerTests, LayoutTransformResizeFullRankInputs) {
+  const auto check = []<typename T>(const std::vector<int64_t>& shape, const std::vector<T>& input,
+                                    const std::vector<T>& expected, const std::vector<int64_t>& axes = {}) {
+    constexpr bool use_sizes = std::is_same_v<T, int64_t>;
+    SCOPED_TRACE(testing::Message() << "rank=" << shape.size() << " sizes=" << use_sizes << " axes=" << axes.size());
+    Model model("Resize", false, ModelMetaData(), PathString(), IOnnxRuntimeOpSchemaRegistryList(),
+                {{kOnnxDomain, 18}, {kMSInternalNHWCDomain, 18}}, {}, DefaultLoggingManager().DefaultLogger());
+    Graph& graph = model.MainGraph();
+    ModelTestBuilder builder(graph);
+    auto* x = builder.MakeInput<float>(shape, -1.0f, 1.0f);
+    auto* empty = builder.MakeEmptyInput();
+    auto* parameter = builder.Make1DInitializer(input);
+    auto& resize = builder.AddNode("Resize", {x, empty, use_sizes ? empty : parameter, use_sizes ? parameter : empty},
+                                   {builder.MakeOutput()});
+    if (!axes.empty()) {
+      resize.AddAttribute("axes", axes);
+    }
+    builder.SetGraphOutputs();
+    ASSERT_STATUS_OK(graph.Resolve());
+
+    internal_testing_ep::InternalTestingExecutionProvider ep({"Resize"}, {}, DataLayout::NHWC);
+    resize.SetExecutionProviderType(ep.Type());
+    bool modified = false;
+    ASSERT_STATUS_OK(layout_transformation::TransformLayoutForEP(
+        graph, modified, ep, TestCPUExecutionProvider()->CreatePreferredAllocators()[0]));
+    ASSERT_TRUE(modified);
+    ASSERT_STATUS_OK(graph.Resolve());
+
+    for (const auto& node : graph.Nodes()) {
+      if (node.OpType() != "Resize") {
+        continue;
+      }
+      ASSERT_EQ(node.Domain(), kMSInternalNHWCDomain);
+      const auto& name = node.InputDefs()[use_sizes ? 3 : 2]->Name();
+      const auto* proto = graph.GetConstantInitializer(name, false);
+      ASSERT_NE(proto, nullptr);
+      const Initializer value(*proto);
+      EXPECT_THAT(value.DataAsSpan<T>(), testing::ElementsAreArray(expected));
+      return;
+    }
+    FAIL() << "Missing NHWC Resize";
+  };
+
+  check({1, 3, 5}, std::vector<float>{1, 1, 2}, {1, 2, 1});
+  check({1, 3, 5}, std::vector<int64_t>{1, 3, 10}, {1, 10, 3});
+  check({1, 3, 5, 7}, std::vector<float>{1, 1, 2, 3}, {1, 2, 3, 1});
+  check({1, 3, 5, 7}, std::vector<int64_t>{1, 3, 10, 21}, {1, 10, 21, 3});
+  check({1, 3, 5, 7, 9}, std::vector<float>{1, 1, 2, 3, 4}, {1, 2, 3, 4, 1});
+  check({1, 3, 5, 7, 9}, std::vector<int64_t>{1, 3, 10, 21, 36}, {1, 10, 21, 36, 3});
+  // A four-element vector for a subset of a 5D tensor must stay a 1D initializer.
+  check({1, 3, 5, 7, 9}, std::vector<float>{2, 2, 2, 2}, {2, 2, 2, 2}, {1, 2, 3, 4});
 }
 
 // Validate handling for EP with layout specific Resize that prefers NHWC

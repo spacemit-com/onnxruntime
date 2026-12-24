@@ -177,6 +177,10 @@ class TestPublicExports(unittest.TestCase):
                         contents = output.read_text(encoding="utf-8")
                         expected_symbols = public_symbols | android_symbols if android else public_symbols
                         if style == "gcc":
+                            version = (
+                                (repo_root / "VERSION_NUMBER").read_text(encoding="utf-8").strip().partition("+")[0]
+                            )
+                            self.assertEqual(contents.splitlines()[0], f"VERS_{version} {{")
                             global_section, local_section = contents.split(" local:\n")
                             actual_symbols = {
                                 line.strip().removesuffix(";")
